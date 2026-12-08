@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>Black Hole</title>
+    </head>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "./threejs/three.module.js",
+                "three/addons/": "./threejs/jsm/"
+            }
+        }
+    </script>
+    		<script type="module">
+
+			import * as THREE from "./threejs/three.module.js";
+			import { GLTFLoader } from './threejs/addons/loaders/GLTFLoader.js';
+
+			async function getContent(url) {
+				try {
+					const response = await fetch(url);
+					if (!response.ok) {
+						throw new Error(`Response status: ${response.status}`);
+					}
+					const result = await response.text();
+					return result;
+				} catch (error) {
+					console.error(error.message);
+					return "";
+				}
+			}
+
+			let camera, scene, renderer;
+			let earthMesh, sunMesh, blackHole, wave;
+			let waveUniforms, earthUniforms, sunUniforms;
+			let bhFullScale = 1;
+
+			const vertexCode=await getContent("blackHole.vertex.glsl");
+			const fragmentCode=await getContent("blackHole.fragment.glsl");
+
+			let stage = 'idle';
+			let dt = 0.004;
+
+			// SPEED OF WAVES
+			let waveSpeed = 0.012;
+
+			// HAS FLAMES REACHED EARTH
+			let earthBurning = false;
+
+			init();
+
+			async function init() {
+
+				camera = new THREE.PerspectiveCamera( 70, window.innerWidth / window.innerHeight, 0.1, 100 );
+				camera.position.set( 0, 0, 5 );
+
+				scene = new THREE.Scene();
+
+				// EARTH/SUN AND NOISE TEXTURES
+				const earthTexture = new THREE.TextureLoader().load( 'textures/earth.jpeg' );
+				const sunTexture = new THREE.TextureLoader().load( 'textures/sun.png' );
+				const noiseTexture = new THREE.TextureLoader().load( 'textures/noise.jpg' );
+
+				// ENSURES COORDS ALWAYS LAND ON A NOISE
+				noiseTexture.wrapS = noiseTexture.wrapT = THREE.RepeatWrapping;
+
+				const geometry = new THREE.SphereGeometry(1,64,32);
+
+				// UNIFORMS
+				earthUniforms={
+					time:{value:0.0},
+					u_time:{value:0.0},
+					t_noise:{value:noiseTexture},
+					map:{value:earthTexture},
+					burn:{value:0.0},
+					opacity:{value:1.0},
+					diffuse:{value:new THREE.Vector3(1.0,1.0,1.0)},
+					u_FlameColor:{value:new THREE.Vector3(0.55,0.42,0.22)}
+				};
+				sunUniforms={
+					time:{value:0.0},
+					u_time:{value:0.0},
+					t_noise:{value:noiseTexture},
+					map:{value:sunTexture},
+					burn:{value:0.0},
+					opacity:{value:1.0},
+					diffuse:{value:new THREE.Vector3(1.0,1.0,1.0)},
+					u_FlameColor:{value:new THREE.Vector3(0.55,0.42,0.22)}
+				};
+				waveUniforms={
+					time:{value:0.0},
+					u_time:{value:0.0},
+					t_noise:{value:noiseTexture},
+					map:{value:sunTexture},
+					burn:{value:0.0},
+					opacity:{value:0.8},
+					diffuse:{value:new THREE.Vector3(0.7,0.5,0.25)},
+					u_FlameColor:{value:new THREE.Vector3(0.55,0.42,0.22)}
+				};
+
+				// MATERIALS
+				const earthMaterial = new THREE.ShaderMaterial( {
+					uniforms:earthUniforms,
+					transparent: true,
+					vertexShader: vertexCode,
+					fragmentShader: fragmentCode
+				} );
+				const sunMaterial = new THREE.ShaderMaterial( {
+					uniforms:sunUniforms,
+					transparent: true,
+					vertexShader: vertexCode,
+					fragmentShader: fragmentCode
+				} );
+
+				const waveMaterial = new THREE.ShaderMaterial( {
+					side: THREE.DoubleSide,
+					uniforms:waveUniforms,
+					transparent: true,
+					depthWrite: false,
+					vertexShader: vertexCode,
+					fragmentShader: fragmentCode
+				} );
+				
+				//LOAD MESH
+				earthMesh = new THREE.Mesh( geometry, earthMaterial );
+				sunMesh = new THREE.Mesh( geometry, sunMaterial );
+				wave = new THREE.Mesh( new THREE.SphereGeometry(1.0,64,32), waveMaterial );
+				wave.position.set(0,5,-5);
+				sunMesh.position.set(0,5,-5);
+				scene.add( earthMesh );
+				scene.add( sunMesh );
+
+				// RENDERER
+				renderer = new THREE.WebGLRenderer( { antialias: true } );
+				renderer.setPixelRatio( window.devicePixelRatio );
+				renderer.setSize( window.innerWidth, window.innerHeight );
+				renderer.setAnimationLoop( animate );
+				document.body.appendChild( renderer.domElement );
+
+				window.addEventListener( 'resize', onWindowResize );
+
+				// GLTF LOADER
+				const loader = new GLTFLoader();
+
+				// LOADS MODEL
+				try {
+					const gltf = await loader.loadAsync( 'textures/blackhole.glb' );
+
+					// LOAD GLTF 3D MODEL
+					blackHole = gltf.scene;
+
+					// SETS SIZE OF MODEL, SOME ARE VERY LARGE
+					const box = new THREE.Box3().setFromObject( blackHole );
+					const size = box.getSize( new THREE.Vector3() );
+					blackHole.scale.setScalar( 2.5 / Math.max( size.x, size.y, size.z ) );
+
+					// REMEMBERS ORIGINAL SIZE OF BLACKHOLE FOR GROWTH, STARTS 1/5TH THE SIZE
+					bhFullScale = blackHole.scale.x;
+
+					// CENTERS BLACKHOLE IN SUN'S POSITION
+					box.setFromObject( blackHole );
+					const center = box.getCenter( new THREE.Vector3() );
+					blackHole.position.sub( center ).add( new THREE.Vector3( 0, 5, -5 ) )
+				} catch ( err ) {
+					console.error( 'Failed to load GLTF model:', err );
+				}
+
+			}
+
+			function onWindowResize() {
+
+				camera.aspect = window.innerWidth / window.innerHeight;
+				camera.updateProjectionMatrix();
+
+				renderer.setSize( window.innerWidth, window.innerHeight );
+
+			}
+
+			function updateSimulation() {
+
+				// ONCE FLAMES REACH EARTH, BURN AND DESTROY IT
+				if (earthBurning && earthUniforms.burn.value < 1.0) {
+					earthUniforms.burn.value += 0.012;
+					if (earthUniforms.burn.value >= 1.0)
+						scene.remove(earthMesh);
+				}
+
+				// SUN GROWTH
+				if (stage == 'growing') {
+					let n = sunMesh.scale.x + 0.01;
+					sunMesh.scale.set(n, n, n);
+					//just before hitting earth, stop expanding, set to exploding
+					if (n >= 5.0) {
+						wave.scale.set(n, n, n);
+						waveUniforms.time.value = 0.0;
+						scene.add(wave);
+						stage = 'exploding';
+					}
+				
+				// ONCE SUN IS DONE GROWING IT EXPLODES (WAVE IS PULSED OUT/EARTH SET TO BURNING)
+				} else if (stage == 'exploding') {
+					waveUniforms.time.value += waveSpeed;
+					if (waveUniforms.time.value > 0.27)
+						earthBurning = true;
+					if (waveUniforms.time.value >= 0.99) {
+						waveUniforms.time.value = 0.99;
+						stage = 'returning';
+					}
+
+				// RETURN THE WAVE TO JUST OUTSIDE SUN. REVERSE SHADER
+				} else if (stage == 'returning') {
+					waveUniforms.time.value -= waveSpeed;
+					if (waveUniforms.time.value <= 0.05) {
+						waveUniforms.time.value = 0.05;
+						stage = 'collapsing';
+					}
+
+				// COLLAPSE SUN TO A CENTRAL POINT. SHRINKS BOTH SUN AND WAVE
+				} else if (stage == 'collapsing') {
+					let n = wave.scale.x * 0.98;
+					wave.scale.set(n, n, n);
+					sunMesh.scale.set(n, n, n);
+					if (n <= 0.03) {
+						// REMOVE SUN/WAVE
+						scene.remove(wave);
+						scene.remove(sunMesh);
+						// SCALE BLACKHOLE TO 1/5TH
+						if (blackHole) {
+							blackHole.scale.setScalar(bhFullScale * 0.2);
+							scene.add(blackHole);
+						}
+						// SET NEW WAVE VALUES
+						waveUniforms.diffuse.value.set(0.9,0.3,0.0);
+						waveUniforms.u_FlameColor.value.set(1.0,0.6,0.1);
+						waveUniforms.time.value = 0.0;
+						wave.scale.set(0.5, 0.5, 0.5);
+						scene.add(wave);
+						stage = 'nova';
+					}
+
+				// BLACKHOLE EXPANDS AND WAVE IS PULSED OUT. SUPER NOVA
+				} else if (stage == 'nova') {
+					if (waveUniforms.time.value < 0.99) {
+						waveUniforms.time.value += dt * 4.5;
+						let w = wave.scale.x * 1.04;
+						wave.scale.set(w, w, w);
+						if (waveUniforms.time.value >= 0.99)
+							scene.remove(wave);
+					}
+					if (blackHole && blackHole.scale.x < bhFullScale * 5.0) {
+						let n = blackHole.scale.x * 1.06;
+						if (n > bhFullScale * 5.0) n = bhFullScale * 5.0;
+						blackHole.scale.setScalar(n);
+					}
+					// DONE WHEN WAVE DISAPEARS AND BLACKHOLE IS FULL SIZE
+					if (waveUniforms.time.value >= 0.99 && (!blackHole || blackHole.scale.x >= bhFullScale * 5.0))
+						stage = 'done';
+				}
+			}
+
+			// STARTS PROGRAM BY ADVANCING STAGE
+			function play() {
+				if (stage == 'idle') stage = 'growing';
+			}
+
+			// RESETS PROGRAM TO START CONFIGURATION
+			function reset() {
+				stage = 'idle';
+				waveUniforms.time.value = 0.0;
+				sunMesh.scale.set(1, 1, 1);
+				wave.scale.set(1, 1, 1);
+				earthUniforms.burn.value = 0.0;
+				earthBurning = false;
+				waveUniforms.diffuse.value.set(0.7,0.5,0.25);
+				waveUniforms.u_FlameColor.value.set(0.55,0.42,0.22);
+				scene.remove(wave);
+				if (blackHole) {
+					scene.remove(blackHole);
+					blackHole.rotation.y = 0;
+				}
+				scene.add(earthMesh);
+				scene.add(sunMesh);
+			}
+
+			// ANIMATE FUNCTION FOR EARTH
+			function animate() {
+				// ROTATIONS
+				earthMesh.rotation.y += 0.001;
+				sunMesh.rotation.y += 0.0001;
+				earthMesh.rotation.x = 3.0;
+
+				if (blackHole && (stage == 'nova' || stage == 'done'))
+					blackHole.rotation.y += 0.02;
+
+				// UPDATE CLOCKS FOR NOISE SCROLLING
+				waveUniforms.u_time.value += 0.01;
+				earthUniforms.u_time.value += 0.01;
+				sunUniforms.u_time.value += 0.01;
+				updateSimulation();
+
+				renderer.render( scene, camera );
+
+			}
+
+	// BUTTONS
+	document.getElementById('play').addEventListener('click',play)
+	document.getElementById('reset').addEventListener('click',reset)
+	document.getElementById('upC').addEventListener('click',(evt)=>camera.position.y += 0.5)
+    document.getElementById('downC').addEventListener('click',(evt)=>camera.position.y -= 0.5)
+    document.getElementById('leftC').addEventListener('click',(evt)=>camera.position.x -= 0.5)
+    document.getElementById('rightC').addEventListener('click',(evt)=>camera.position.x += 0.5)
+    document.getElementById('forwardC').addEventListener('click',(evt)=>camera.translateZ(-0.5))
+    document.getElementById('backC').addEventListener('click',(evt)=>camera.translateZ(0.5))
+
+		</script>
+
+    <body>
+        Artistic Representation of a supernova
+    </body>
+	<p>Simulation:
+	<button id="play">Play</button>
+	<button id="reset">Reset</button></p>
+	<p>Camera Position:
+	<button id="upC">^</button>
+	<button id="downC">v</button>
+	<button id="leftC">&lt;</button>
+	<button id="rightC">></button>
+	<button id="forwardC">Forward</button>
+	<button id="backC">Back</button></p>
+</html>

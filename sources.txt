@@ -1,0 +1,3 @@
+https://threejs-flame-shader.vercel.app/
+https://www.patreon.com/fra_michelini/posts/create-flame-and-75059938
+https://tympanus.net/codrops/2025/02/17/implementing-a-dissolve-effect-with-shaders-and-particles-in-three-js/
